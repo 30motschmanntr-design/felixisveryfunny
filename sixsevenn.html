@@ -1,0 +1,157 @@
+// ==UserScript==
+// @name         Google Snake — Mod Overlay (Local userscript)
+// @namespace    https://example.local/
+// @version      1.0
+// @description  Adds speed, pause, macros and small helper hooks to Google Snake for local play. Use only on your device.
+// @match        *://*.google.*/*
+// @match        *://snake.google.com/*
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // Only activate when we detect a canvas or a path likely to be Google Snake.
+  function looksLikeSnakePage() {
+    if (location.hostname.includes('snake.google') || location.search.includes('snake')) return true;
+    // check for a canvas element (the game uses canvas)
+    return !!document.querySelector('canvas');
+  }
+
+  if (!looksLikeSnakePage()) return;
+
+  // Minimal styles for overlay
+  const style = document.createElement('style');
+  style.textContent = `
+    #snake-mod-overlay { position: fixed; left: 10px; top: 10px; z-index: 999999; 
+      background: rgba(0,0,0,0.6); color: white; padding: 8px; border-radius: 8px; font-family: Arial, sans-serif;
+      font-size: 13px; min-width: 180px; box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
+    #snake-mod-overlay h4 { margin: 0 0 6px 0; font-size: 14px; }
+    #snake-mod-overlay button, #snake-mod-overlay input[type=range] { width: 100%; margin: 6px 0; }
+    #snake-mod-overlay .row { display:flex; gap:6px; }
+    #snake-mod-overlay .row button { flex:1; }
+    #snake-mod-status { margin-top:6px; font-size:12px; opacity:0.85; }
+    #snake-mod-toggle { position: fixed; left: 10px; top: 10px; z-index:999999; }
+  `;
+  document.head.appendChild(style);
+
+  // Overlay DOM
+  const overlay = document.createElement('div');
+  overlay.id = 'snake-mod-overlay';
+  overlay.innerHTML = `
+    <h4>Snake Mods</h4>
+    <label>Speed: <span id="speed-value">1x</span></label>
+    <input id="speed-range" type="range" min="1" max="8" value="1" step="1" />
+    <div class="row">
+      <button id="pause-btn">Pause</button>
+      <button id="resume-btn" disabled>Resume</button>
+    </div>
+    <div class="row">
+      <button id="grow-btn">Try Grow</button>
+      <button id="shrink-btn">Try Shrink</button>
+    </div>
+    <div class="row">
+      <button id="macro-left">Left Macro</button>
+      <button id="macro-right">Right Macro</button>
+    </div>
+    <div id="snake-mod-status">Status: ready</div>
+  `;
+  document.body.appendChild(overlay);
+
+  const speedRange = document.getElementById('speed-range');
+  const speedValue = document.getElementById('speed-value');
+  const pauseBtn = document.getElementById('pause-btn');
+  const resumeBtn = document.getElementById('resume-btn');
+  const statusEl = document.getElementById('snake-mod-status');
+  const growBtn = document.getElementById('grow-btn');
+  const shrinkBtn = document.getElementById('shrink-btn');
+  const macroLeft = document.getElementById('macro-left');
+  const macroRight = document.getElementById('macro-right');
+
+  // Bump priority to avoid interference
+  overlay.style.pointerEvents = 'auto';
+
+  // ---- Speed control by wrapping requestAnimationFrame ----
+  const nativeRaf = window.requestAnimationFrame.bind(window);
+  let speedMultiplier = 1;
+  let paused = false;
+
+  // We'll patch rAF so frames can be delivered multiple times (this usually speeds up animations / game loops).
+  // Note: this is a blunt tool — it affects the whole page while active.
+  let patched = false;
+  function patchRaf() {
+    if (patched) return;
+    patched = true;
+    window.requestAnimationFrame = function (cb) {
+      // if paused, don't schedule next frame (block)
+      if (paused) return 0;
+      // Call the callback multiple times per frame according to multiplier.
+      const id = nativeRaf(function frame(t) {
+        try {
+          for (let i = 0; i < speedMultiplier; i++) {
+            cb(t + i * (1000/60));
+          }
+        } catch (e) {
+          // if the game's code throws, fallback to single invocation
+          try { cb(t); } catch (e2) { /* ignore */ }
+        }
+      });
+      return id;
+    };
+    status('rAF patched — speed control active');
+  }
+
+  function unpatchRaf() {
+    if (!patched) return;
+    window.requestAnimationFrame = nativeRaf;
+    patched = false;
+    status('rAF restored to normal');
+  }
+
+  // UI interactions
+  speedRange.addEventListener('input', (e) => {
+    speedMultiplier = parseInt(e.target.value, 10) || 1;
+    speedValue.textContent = speedMultiplier + 'x';
+    if (speedMultiplier > 1) patchRaf();
+    else unpatchRaf();
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    paused = true;
+    pauseBtn.disabled = true;
+    resumeBtn.disabled = false;
+    status('Paused');
+  });
+
+  resumeBtn.addEventListener('click', () => {
+    paused = false;
+    pauseBtn.disabled = false;
+    resumeBtn.disabled = true;
+    status('Resumed');
+  });
+
+  // ---- Simple macro helpers (simulate arrow key presses) ----
+  function sendKey(key) {
+    // create and dispatch KeyboardEvent (some games read key events)
+    const ev = new KeyboardEvent('keydown', { key, code: 'Arrow' + key[0].toUpperCase(), bubbles: true, cancelable: true });
+    document.dispatchEvent(ev);
+  }
+
+  macroLeft.addEventListener('click', () => {
+    status('Firing left macro (quick left-right)');
+    // quick left then up then right pattern — tweak as desired
+    sendKey('ArrowLeft'); sendKey('ArrowUp'); sendKey('ArrowRight');
+  });
+
+  macroRight.addEventListener('click', () => {
+    status('Firing right macro (quick right-left)');
+    sendKey('ArrowRight'); sendKey('ArrowDown'); sendKey('ArrowLeft');
+  });
+
+  // ---- "Try Grow" and "Try Shrink" attempts: probe common global vars ----
+  function probeAndCall(methodName) {
+    const tries = [
+      () => window.Snake && typeof window.Snake[methodName] === 'function' && window.Snake[methodName](),
+      () => window.snake && typeof window.snake[methodName] === 'function' && window.snake[methodName](),
+      () => window.game && typeof window.game[methodName] === 'function' && window.game
